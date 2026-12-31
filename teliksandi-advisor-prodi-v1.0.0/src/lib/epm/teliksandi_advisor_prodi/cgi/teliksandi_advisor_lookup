@@ -1,0 +1,50 @@
+use strict;
+use warnings;
+use JSON ();
+use EPrints;
+
+my $session = EPrints::Session->new();
+exit(0) unless defined $session;
+
+my $r = $session->get_request;
+my $user = eval { $session->current_user };
+if( !defined $user )
+{
+	$r->status( 403 ) if $r;
+	$session->terminate;
+	exit 0;
+}
+
+my $engine = $session->plugin( "Teliksandi::AdvisorProdi" );
+if( !$engine )
+{
+	$r->status( 500 ) if $r;
+	$session->terminate;
+	exit 0;
+}
+
+my $type = $session->param( "type" ) || "advisor";
+my $q    = $session->param( "q" ) || "";
+my $settings = $engine->get_settings;
+
+my $payload;
+if( $type eq "prodi" )
+{
+	$payload = {
+		mode  => $settings->{department_mode} || "flexible",
+		items => $engine->lookup_prodi( $q, 150 ),
+	};
+}
+else
+{
+	$payload = {
+		id_prefix_mode => $settings->{id_prefix_mode} || "nidn_all",
+		items          => $engine->lookup_advisors( $q, 15 ),
+	};
+}
+
+$session->send_http_header( content_type => "application/json; charset=utf-8" );
+$r->headers_out->set( "Cache-Control", "no-store" ) if $r && $r->headers_out;
+print STDOUT JSON->new->utf8->encode( $payload );
+$session->terminate;
+exit 0;

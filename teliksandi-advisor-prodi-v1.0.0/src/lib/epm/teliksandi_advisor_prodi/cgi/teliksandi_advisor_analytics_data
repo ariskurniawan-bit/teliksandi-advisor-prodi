@@ -1,0 +1,214 @@
+use strict;
+use warnings;
+use JSON ();
+use EPrints;
+
+my $session = EPrints::Session->new();
+exit(0) unless defined $session;
+
+my $r = $session->get_request;
+my $user = eval { $session->current_user };
+my $screen = $session->plugin( "Screen::Admin::TeliksandiAdvisorProdi" );
+
+my $role = "";
+if( defined $user )
+{
+	my $utype = $user->get_value( "usertype" ) || "";
+	if( $utype eq "admin" || $user->allow( "config/edit/perl" ) )
+	{
+		$role = "admin";
+	}
+	elsif( $utype eq "editor" || $user->allow( "editorial_review" ) )
+	{
+		$role = "editor";
+	}
+}
+
+if( !$role || !$screen || !$screen->can_be_viewed )
+{
+	$r->status( 403 ) if $r;
+	$session->terminate;
+	exit 0;
+}
+
+my $engine = $session->plugin( "Teliksandi::AdvisorProdi" );
+if( !$engine )
+{
+	$r->status( 500 ) if $r;
+	$session->send_http_header( content_type => "application/json; charset=utf-8" );
+	print STDOUT '{"error":"Teliksandi::AdvisorProdi plugin unavailable"}';
+	$session->terminate;
+	exit 0;
+}
+
+my $is_admin = ($role eq "admin") ? 1 : 0;
+my $method = ($r && $r->method) ? uc($r->method) : ($ENV{REQUEST_METHOD} || "GET");
+my $action = $session->param( "action" ) || "analytics";
+my $json_enc = JSON->new->utf8;
+
+my %admin_post_actions = map { $_ => 1 } qw(
+	save_prodi delete_prodi import_prodi
+	save_advisor delete_advisor import_advisors
+	save_settings rebuild_map
+);
+
+if( $admin_post_actions{$action} )
+{
+	if( !$is_admin || $method ne "POST" )
+	{
+		$r->status( 403 ) if $r;
+		$session->terminate;
+		exit 0;
+	}
+}
+
+sub _send_json
+{
+	my( $data ) = @_;
+	$session->send_http_header( content_type => "application/json; charset=utf-8" );
+	$r->headers_out->set( "Cache-Control", "no-store" ) if $r && $r->headers_out;
+	print STDOUT $json_enc->encode( $data );
+	$session->terminate;
+	exit 0;
+}
+
+sub _send_csv
+{
+	my( $fn, $csv ) = @_;
+	$session->send_http_header( content_type => "text/csv; charset=utf-8" );
+	if( $r && $r->headers_out )
+	{
+		$r->headers_out->set( "Content-Disposition", "attachment; filename=\"$fn\"" );
+		$r->headers_out->set( "Cache-Control", "no-store" );
+	}
+	print STDOUT "\xEF\xBB\xBF" . $csv;
+	$session->terminate;
+	exit 0;
+}
+
+if( $action eq "analytics" )
+{
+	_send_json( $engine->query_internal_analytics(
+		year_from   => $session->param("year_from") || 0,
+		year_to     => $session->param("year_to") || 0,
+		prodi       => $session->param("prodi") || "all",
+		thesis_type => $session->param("thesis_type") || "all",
+		status      => $session->param("status") || "all",
+		q           => $session->param("q") || "",
+		limit       => $session->param("limit") || 250,
+	) );
+}
+elsif( $action eq "export_analytics" )
+{
+	my $csv = $engine->export_analytics_csv(
+		year_from   => $session->param("year_from") || 0,
+		year_to     => $session->param("year_to") || 0,
+		prodi       => $session->param("prodi") || "all",
+		thesis_type => $session->param("thesis_type") || "all",
+		status      => $session->param("status") || "all",
+		q           => $session->param("q") || "",
+	);
+	_send_csv( "teliksandi_advisor_ratio_lkps.csv", $csv );
+}
+elsif( $action eq "anomalies" )
+{
+	_send_json( $engine->query_anomalies(
+		type  => $session->param("type") || "all",
+		limit => $session->param("limit") || 150,
+	) );
+}
+elsif( $action eq "list_prodi" )
+{
+	_send_json( { items => $engine->list_prodi( q => $session->param("q") || "", limit => 500 ) } );
+}
+elsif( $action eq "export_prodi" )
+{
+	_send_csv( "teliksandi_master_prodi.csv", $engine->export_prodi_csv );
+}
+elsif( $action eq "save_prodi" )
+{
+	_send_json( $engine->save_prodi({
+		id             => $session->param("id") || 0,
+		kode_prodi     => $session->param("kode_prodi") || "",
+		nama_prodi     => $session->param("nama_prodi") || "",
+		jenjang        => $session->param("jenjang") || "",
+		status_pddikti => $session->param("status_pddikti") || "Aktif",
+		akreditasi     => $session->param("akreditasi") || "",
+		fakultas       => $session->param("fakultas") || "",
+		active_flag    => $session->param("active_flag"),
+	}) );
+}
+elsif( $action eq "delete_prodi" )
+{
+	_send_json( $engine->delete_prodi( $session->param("id") || 0 ) );
+}
+elsif( $action eq "import_prodi" )
+{
+	_send_json( $engine->import_prodi_csv( $session->param("csv_text") || "" ) );
+}
+elsif( $action eq "list_advisors" )
+{
+	my $limit = int($session->param("limit") || 100);
+	my $offset = int($session->param("offset") || 0);
+	my ($rows, $total) = $engine->list_advisors(
+		q      => $session->param("q") || "",
+		status => $session->param("status") || "all",
+		limit  => $limit,
+		offset => $offset,
+	);
+	_send_json( { items => $rows, total => $total, limit => $limit, offset => $offset } );
+}
+elsif( $action eq "export_advisors" )
+{
+	_send_csv( "teliksandi_master_advisors.csv", $engine->export_advisors_csv );
+}
+elsif( $action eq "save_advisor" )
+{
+	_send_json( $engine->save_advisor({
+		id          => $session->param("id") || 0,
+		nidn        => $session->param("nidn") || "",
+		nip         => $session->param("nip") || "",
+		full_name   => $session->param("full_name") || "",
+		family_name => $session->param("family_name") || "",
+		given_name  => $session->param("given_name") || "",
+		prodi       => $session->param("prodi") || "",
+		status      => $session->param("status") || "",
+		note        => $session->param("note") || "",
+		active_flag => $session->param("active_flag"),
+	}) );
+}
+elsif( $action eq "delete_advisor" )
+{
+	_send_json( $engine->delete_advisor( $session->param("id") || 0 ) );
+}
+elsif( $action eq "import_advisors" )
+{
+	_send_json( $engine->import_advisors_csv( $session->param("csv_text") || "" ) );
+}
+elsif( $action eq "get_settings" )
+{
+	_send_json( { settings => $engine->get_settings } );
+}
+elsif( $action eq "save_settings" )
+{
+	_send_json( { ok => 1, settings => $engine->save_settings({
+		public_map_enabled  => $session->param("public_map_enabled"),
+		id_prefix_mode      => $session->param("id_prefix_mode"),
+		department_mode     => $session->param("department_mode"),
+		ui_lang             => $session->param("ui_lang"),
+		overload_ratio      => $session->param("overload_ratio"),
+		max_public_advisors => $session->param("max_public_advisors"),
+		max_public_subjects => $session->param("max_public_subjects"),
+	}) } );
+}
+elsif( $action eq "rebuild_map" )
+{
+	my $t0 = time();
+	$engine->build_public_map_cache;
+	my $dt = time() - $t0;
+	_send_json( { ok => 1, seconds => $dt, size => (-s $engine->cache_file || 0) } );
+}
+else
+{
+	_send_json( { ok => 0, error => "Unknown action" } );
+}

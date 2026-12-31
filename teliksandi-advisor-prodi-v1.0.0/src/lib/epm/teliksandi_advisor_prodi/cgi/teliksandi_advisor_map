@@ -1,0 +1,45 @@
+use strict;
+use warnings;
+use EPrints;
+
+my $session = EPrints::Session->new();
+exit(0) unless defined $session;
+
+my $engine = $session->plugin( "Teliksandi::AdvisorProdi" );
+my $settings = $engine ? $engine->get_settings : { public_map_enabled => 1 };
+my $r = $session->get_request;
+
+if( !$settings->{public_map_enabled} )
+{
+	$r->status( 404 ) if $r;
+	$session->terminate;
+	exit 0;
+}
+
+my $xml = $session->xml;
+my $rel_path = $session->config( "rel_path" ) || "";
+$rel_path =~ s{/*$}{};
+my $rel_cgi = $session->config( "rel_cgipath" ) || ($rel_path . "/cgi");
+$rel_cgi =~ s{/*$}{};
+my $lang_id = eval { $session->get_langid } || "en";
+
+my $title = $session->html_phrase( "teliksandi_advisor_map:page_title" );
+my $container = $xml->create_element( "div",
+	id                  => "ts-am-app",
+	class               => "ts-am-app",
+	"data-data-url"     => "$rel_cgi/teliksandi_advisor_map_data",
+	"data-relpath"      => $rel_path,
+	"data-eprints-lang" => $lang_id,
+);
+
+my $loader = $xml->create_element( "div", class => "ts-ap-loading" );
+$loader->appendChild( $xml->create_text_node( "Loading Advisor Expertise & Collaboration Map..." ) );
+$container->appendChild( $loader );
+
+my $script = $session->make_javascript( undef, src => "$rel_path/javascript/teliksandi_advisor_map.js?v=1.0.1", defer => "defer" );
+$container->appendChild( $script );
+
+$session->build_page( $title, $container, "teliksandi_advisor_map" );
+$session->send_page();
+$session->terminate();
+exit 0;
